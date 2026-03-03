@@ -72,13 +72,15 @@ QTabBar::tab:selected { background: #1a1a2e; color: #ffffff; border-bottom: 2px 
 # ---------------------------------------------------------------------------
 
 class BotSignals(QObject):
-    price_updated   = Signal(str, float)    # coin, price
-    signal_updated  = Signal(dict)          # scanner row dict keyed by coin
-    trade_completed = Signal(dict)          # settled trade record
-    balance_updated = Signal(float)         # new paper balance
-    log_message     = Signal(str)           # log line
-    started         = Signal()
-    stopped         = Signal()
+    price_updated        = Signal(str, float)  # coin, price
+    signal_updated       = Signal(object)      # scanner row dict — object for cross-thread safety
+    trade_completed      = Signal(object)      # settled trade record dict
+    balance_updated      = Signal(float)       # new paper balance
+    demo_balance_updated = Signal(float)       # Kalshi demo account balance
+    positions_refresh    = Signal()            # trigger positions panel refresh
+    log_message          = Signal(str)         # log line
+    started              = Signal()
+    stopped              = Signal()
 
 
 # ---------------------------------------------------------------------------
@@ -195,22 +197,15 @@ class MainWindow(QMainWindow):
 
     def _build_dashboard_tab(self) -> QWidget:
         widget = QWidget()
-        layout = QHBoxLayout(widget)
-
-        # Left panel
-        left = self._build_left_panel()
-        # Center panel
-        center = self._build_center_panel()
-        # Right panel
-        right = self._build_right_panel()
+        # Single layout for this widget — do NOT create a second one
+        outer = QVBoxLayout(widget)
 
         splitter = QSplitter(Qt.Horizontal)
-        splitter.addWidget(left)
-        splitter.addWidget(center)
-        splitter.addWidget(right)
+        splitter.addWidget(self._build_left_panel())
+        splitter.addWidget(self._build_center_panel())
+        splitter.addWidget(self._build_right_panel())
         splitter.setSizes([280, 600, 320])
 
-        outer = QVBoxLayout(widget)
         outer.addWidget(splitter, stretch=1)
         outer.addWidget(self._build_bottom_panel())
         return widget
@@ -390,6 +385,8 @@ class MainWindow(QMainWindow):
         self._signals.signal_updated.connect(self._on_scanner_updated)
         self._signals.trade_completed.connect(self._on_trade_completed)
         self._signals.balance_updated.connect(self._on_balance_updated)
+        self._signals.demo_balance_updated.connect(self.set_demo_balance)
+        self._signals.positions_refresh.connect(self._on_positions_refresh)
         self._signals.log_message.connect(self._on_log_message)
         self._signals.started.connect(self._on_bot_started)
         self._signals.stopped.connect(self._on_bot_stopped)
@@ -625,16 +622,24 @@ class MainWindow(QMainWindow):
         except Exception as e:
             logger.debug("Stats refresh error: %s", e)
 
+    def set_paper_engine(self, engine) -> None:
+        """Store reference to PaperEngine so positions panel can access it."""
+        self._paper_engine = engine
+
+    @Slot()
+    def _on_positions_refresh(self) -> None:
+        """Called via signal from bot loop — always on main thread."""
+        engine = getattr(self, "_paper_engine", None)
+        if engine is not None:
+            self.update_positions(engine.open_positions, engine)
+
     def _refresh_positions(self) -> None:
-        """Called every second — update position countdown timers."""
-        # This is called by bot_loop which updates open_positions via signal
-        # We don't have direct access to paper_engine here, so positions are
-        # pushed via the signal mechanism in main.py's bot loop
-        pass
+        """Called every second by QTimer — refreshes countdown timers."""
+        self._on_positions_refresh()
 
     def update_positions(self, positions: dict, paper_engine=None) -> None:
         """
-        Called from main thread timer or signal to refresh open positions display.
+        Refresh the open positions right panel. Called on main thread only.
         positions: {ticker: position_dict}
         """
         # Clear right panel

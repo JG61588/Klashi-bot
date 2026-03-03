@@ -150,7 +150,6 @@ class BotController:
 
         if self._signal_engine is None:
             self._signal_engine = SignalEngine(self._kalshi, self._store, self._settings)
-            self._signal_engine._on_update = self._signal_engine.update_ws_price
 
         # Wire price store callback → Qt signal
         self._store.on_price_update = lambda coin, price: self._signals.price_updated.emit(coin, price)
@@ -175,6 +174,10 @@ class BotController:
 
         self._running = True
         self._stop_event.clear()
+
+        # Give window a reference to paper_engine for positions display
+        if self.window is not None:
+            self.window.set_paper_engine(self._paper)
 
         # Bot loop thread
         t = threading.Thread(target=self._bot_loop, daemon=True, name="bot-loop")
@@ -254,25 +257,17 @@ class BotController:
             storage.insert_pnl_history(self._paper.balance)
             self._snapshot_last_write = now
 
-        # 9. Refresh Kalshi demo balance every 30 seconds
+        # 9. Refresh Kalshi demo balance every 30 seconds — emit signal (thread-safe)
         if now - self._demo_balance_last_refresh >= self.DEMO_BALANCE_REFRESH_SECS:
             try:
                 demo_bal = self._kalshi.get_balance()
-                # Emit via signal so GUI can update on main thread
-                if self.window:
-                    # Schedule on main thread via timer (safest approach)
-                    QTimer.singleShot(0, lambda b=demo_bal: self.window.set_demo_balance(b))
+                self._signals.demo_balance_updated.emit(demo_bal)
             except Exception as e:
                 logger.debug("Demo balance refresh error: %s", e)
             self._demo_balance_last_refresh = now
 
-        # 10. Update open positions display every tick (via main thread schedule)
-        positions = self._paper.open_positions
-        if self.window:
-            paper_ref = self._paper
-            QTimer.singleShot(
-                0, lambda p=positions, pe=paper_ref: self.window.update_positions(p, pe)
-            )
+        # 10. Signal GUI to refresh open positions panel (thread-safe signal)
+        self._signals.positions_refresh.emit()
 
 
 # ---------------------------------------------------------------------------
